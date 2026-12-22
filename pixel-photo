@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ASCII Portrait Animation</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background-color: #060405;
+            color: #fff;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Courier New', Courier, monospace;
+        }
+        canvas {
+            display: block;
+        }
+        #controls {
+            position: fixed;
+            bottom: 20px;
+            z-index: 10;
+            display: flex;
+            gap: 10px;
+            background: rgba(20, 15, 18, 0.8);
+            padding: 10px 18px;
+            border-radius: 30px;
+            border: 1px solid rgba(255, 120, 150, 0.3);
+            backdrop-filter: blur(6px);
+        }
+        .btn {
+            background: #ff2e55;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 20px;
+            cursor: pointer;
+            font-family: inherit;
+            font-weight: bold;
+            font-size: 13px;
+            transition: 0.2s;
+        }
+        .btn:hover {
+            background: #ff5273;
+        }
+        .btn-outline {
+            background: transparent;
+            border: 1px solid #ff2e55;
+        }
+        #fileInput {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="canvas"></canvas>
+
+    <div id="controls">
+        <button class="btn" onclick="document.getElementById('fileInput').click()">Зураг сонгох</button>
+        <button class="btn btn-outline" onclick="replay()">Дахин тоглуулах</button>
+        <button class="btn btn-outline" onclick="toggleColorMode()">Өнгө солих</button>
+        <input type="file" id="fileInput" accept="image/*">
+    </div>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const fileInput = document.getElementById('fileInput');
+
+        // Гэрэлтэлтээс хамаарч оноох ASCII тэмдэгтүүд
+        const GLYPHS = " .:-=+*x#%@";
+        
+        let particles = [];
+        let startTime = 0;
+        let animationId = null;
+        let cellSize = 8;
+        let colorMode = 0; // 0: Өөрийн өнгө + Ягаан туяа, 1: Яг өөрийн өнгө, 2: Зөвхөн улаан/ягаан (зүрх шиг)
+        let currentImg = null;
+
+        // Хэрэв нэг хавтсанд photo.jpg эсвэл photo.png байвал шууд уншина
+        window.onload = () => {
+            const img = new Image();
+            img.onload = () => {
+                currentImg = img;
+                buildParticles(img);
+            };
+            img.onerror = () => {
+                drawWelcomeMessage();
+            };
+            img.src = 'photo.jpg';
+        };
+
+        function drawWelcomeMessage() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            ctx.fillStyle = '#060405';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#ff4d6d';
+            ctx.font = 'bold 18px "Courier New", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('Доорх "Зураг сонгох" товчийг дарж зургаа оруулна уу', canvas.width / 2, canvas.height / 2);
+        }
+
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const img = new Image();
+                img.onload = () => {
+                    currentImg = img;
+                    buildParticles(img);
+                };
+                img.src = event.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        function buildParticles(img) {
+            if (animationId) cancelAnimationFrame(animationId);
+
+            const W = canvas.width = window.innerWidth;
+            const H = canvas.height = window.innerHeight;
+
+            // Зургийн харьцааг алдагдуулахгүйгээр дэлгэцэнд багтаах
+            const maxW = W * 0.88;
+            const maxH = H * 0.85;
+            const imgAspect = img.width / img.height;
+
+            let drawW = maxW;
+            let drawH = drawW / imgAspect;
+            if (drawH > maxH) {
+                drawH = maxH;
+                drawW = drawH * imgAspect;
+            }
+
+            // Нягтралыг тохируулах (илүү тод харагдуулахын тулд жижиг нүд ашиглана)
+            cellSize = Math.max(6, Math.floor(Math.min(drawW, drawH) / 85));
+            const charW = cellSize * 0.65;
+            const charH = cellSize;
+
+            const cols = Math.floor(drawW / charW);
+            const rows = Math.floor(drawH / charH);
+
+            // Түр зуурын canvas дээр зургийг жижигрүүлж пиксел унших
+            const offCanvas = document.createElement('canvas');
+            offCanvas.width = cols;
+            offCanvas.height = rows;
+            const offCtx = offCanvas.getContext('2d');
+            offCtx.drawImage(img, 0, 0, cols, rows);
+
+            const imgData = offCtx.getImageData(0, 0, cols, rows).data;
+            particles = [];
+
+            const offsetX = (W - cols * charW) / 2;
+            const offsetY = (H - rows * charH) / 2;
+
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    const idx = (r * cols + c) * 4;
+                    const red = imgData[idx];
+                    const green = imgData[idx + 1];
+                    const blue = imgData[idx + 2];
+
+                    // Гэрэлтэлт (Brightness) тооцоолох
+                    const brightness = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
+
+                    // Хэт харанхуй хэсгийг алгасаж хөнгөн болгох
+                    if (brightness < 0.06) continue;
+
+                    const glyphIdx = Math.min(GLYPHS.length - 1, Math.floor(brightness * GLYPHS.length));
+                    const ch = GLYPHS[glyphIdx];
+
+                    const targetX = offsetX + c * charW;
+                    const targetY = offsetY + r * charH;
+
+                    // Дэлгэцийн гадна талаас эргэлдэн нисч ирэх эхлэлийн цэг
+                    const angle = Math.random() * Math.PI * 2;
+                    const dist = Math.max(W, H) * (0.4 + Math.random() * 0.5);
+                    const startX = (W / 2) + Math.cos(angle) * dist;
+                    const startY = (H / 2) + Math.sin(angle) * dist;
+
+                    particles.push({
+                        x0: startX,
+                        y0: startY,
+                        x1: targetX,
+                        y1: targetY,
+                        swirl: (Math.random() - 0.5) * 180,
+                        delay: Math.random() * 0.45,
+                        r: red,
+                        g: green,
+                        b: blue,
+                        bright: brightness,
+                        ch: ch
+                    });
+                }
+            }
+
+            startTime = performance.now();
+            animate(startTime);
+        }
+
+        function smoothstep(edge0, edge1, x) {
+            const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+            return t * t * (3 - 2 * t);
+        }
+
+        function animate(now) {
+            const elapsed = (now - startTime) / 1000;
+            const W = canvas.width;
+            const H = canvas.height;
+
+            ctx.fillStyle = '#060405';
+            ctx.fillRect(0, 0, W, H);
+
+            const formDuration = 3.2; // 3.2 секундийн дотор нисч нийлнэ
+            const u = Math.min(1.0, elapsed / formDuration);
+
+            // Зураг бүрдсэний дараа зөөлөн амьсгалах мэт гэрэлтэх эффект
+            let pulse = 1.0;
+            if (u >= 1.0) {
+                pulse = 1.0 + Math.sin((elapsed - formDuration) * 2.5) * 0.06;
+            }
+
+            ctx.font = `bold ${cellSize}px "Courier New", monospace`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            const lags = u < 1.0 ? [0.06, 0.0] : [0.0];
+
+            for (const lag of lags) {
+                const alpha = lag > 0 ? 0.35 : 1.0;
+                ctx.globalAlpha = alpha;
+
+                for (const p of particles) {
+                    const e = smoothstep(p.delay, 1.0, u - lag);
+                    if (e <= 0.001) continue;
+
+                    const dx = p.x1 - p.x0;
+                    const dy = p.y1 - p.y0;
+                    const norm = Math.hypot(dx, dy) + 1e-6;
+                    const side = p.swirl * Math.sin(Math.PI * e);
+
+                    const x = p.x0 + dx * e - (dy / norm) * side;
+                    const y = p.y0 + dy * e + (dx / norm) * side;
+
+                    let r, g, b;
+                    if (colorMode === 0) {
+                        // Өөрийн өнгийг зөөлөн ягаан-улаан туяатай хослуулсан
+                        r = Math.min(255, Math.floor((p.r * 0.8 + 55) * pulse));
+                        g = Math.min(255, Math.floor((p.g * 0.75 + 20) * pulse));
+                        b = Math.min(255, Math.floor((p.b * 0.8 + 35) * pulse));
+                    } else if (colorMode === 1) {
+                        // Яг өөрийн бодит өнгөөр
+                        r = Math.min(255, Math.floor(p.r * pulse));
+                        g = Math.min(255, Math.floor(p.g * pulse));
+                        b = Math.min(255, Math.floor(p.b * pulse));
+                    } else {
+                        // Зүрхний код шиг дан улаан-ягаан өнгөөр
+                        r = Math.min(255, Math.floor((90 + p.bright * 165) * pulse));
+                        g = Math.max(0, Math.floor(((p.bright - 0.5) * 140) * pulse));
+                        b = Math.min(255, Math.floor((30 + p.bright * 100) * pulse));
+                    }
+
+                    ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+                    ctx.fillText(lag === 0 ? p.ch : '.', x, y);
+                }
+            }
+
+            ctx.globalAlpha = 1.0;
+            animationId = requestAnimationFrame(animate);
+        }
+
+        function replay() {
+            if (currentImg) {
+                buildParticles(currentImg);
+            }
+        }
+
+        function toggleColorMode() {
+            colorMode = (colorMode + 1) % 3;
+        }
+
+        window.addEventListener('resize', () => {
+            if (currentImg) buildParticles(currentImg);
+            else drawWelcomeMessage();
+        });
+    </script>
+</body>
+</html>
